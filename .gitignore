@@ -14,3 +14,9 @@ diff_rasterization/dist
 tensorboard_3d
 screenshots
 *.so
+# --- local additions (IDE / build artifacts) ---
+.idea/
+**/build/
+**/*.egg-info/
+*.obj
+*.pdb

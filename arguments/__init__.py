@@ -161,6 +161,10 @@ class OptimizationParams(ParamGroup):
         self.success_threshold = 0.8
         self.densify_grad_threshold = 0.0002
 
+        # risk-guided densification: modulate fine-level growth by geometric evidence
+        self.risk_guided = False
+        self.risk_scale = 0.5
+
         super().__init__(parser, "Optimization Parameters")
 
 def get_combined_args(parser : ArgumentParser):

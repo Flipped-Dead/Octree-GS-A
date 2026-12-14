@@ -101,7 +101,14 @@ class GaussianModel:
         self.offset_denom = torch.empty(0)
 
         self.anchor_demon = torch.empty(0)
-                
+
+        # risk-guided densification state (per-anchor geometric reliability proxy)
+        self.risk_guided = False
+        self.risk_scale = 0.5
+        self.risk_accum = torch.empty(0)
+        self.risk_denom = torch.empty(0)
+        self.risk_log = {"n_grown": 0, "n_demoted": 0}
+
         self.optimizer = None
         self.percent_dense = 0
         self.spatial_lr_scale = 0
@@ -411,6 +418,13 @@ class GaussianModel:
         self.offset_gradient_accum = torch.zeros((self.get_anchor.shape[0]*self.n_offsets, 1), device="cuda")
         self.offset_denom = torch.zeros((self.get_anchor.shape[0]*self.n_offsets, 1), device="cuda")
         self.anchor_demon = torch.zeros((self.get_anchor.shape[0], 1), device="cuda")
+
+        self.risk_guided = getattr(training_args, 'risk_guided', False)
+        self.risk_scale = getattr(training_args, 'risk_scale', 0.5)
+        self.risk_accum = torch.zeros((self.get_anchor.shape[0], 1), device="cuda")
+        self.risk_denom = torch.zeros((self.get_anchor.shape[0], 1), device="cuda")
+        if self.risk_guided:
+            print(f"[RISK-GUIDED] enabled: risk_scale={self.risk_scale}")
         
         l = [
             {'params': [self._anchor], 'lr': training_args.position_lr_init * self.spatial_lr_scale, "name": "anchor"},
@@ -543,7 +557,7 @@ class GaussianModel:
                         np.asarray(plydata.elements[0]["y"]),
                         np.asarray(plydata.elements[0]["z"])),  axis=1).astype(np.float32)
         
-        levels = np.asarray(plydata.elements[0]["level"])[... ,np.newaxis].astype(np.int)
+        levels = np.asarray(plydata.elements[0]["level"])[... ,np.newaxis].astype(np.int64)
         extra_levels = np.asarray(plydata.elements[0]["extra_level"])[... ,np.newaxis].astype(np.float32)
         self.voxel_size = torch.tensor(plydata.elements[0]["info"][0]).float()
         self.standard_dist = torch.tensor(plydata.elements[0]["info"][1]).float()
@@ -638,7 +652,12 @@ class GaussianModel:
         
         temp_opacity = temp_opacity.view([-1, self.n_offsets])
         self.opacity_accum[anchor_visible_mask] += temp_opacity.sum(dim=1, keepdim=True)
-        
+
+        # risk-guided: accumulate geometric reliability proxy (mean opacity per anchor)
+        if self.risk_guided:
+            self.risk_accum[anchor_visible_mask] += temp_opacity.sum(dim=1, keepdim=True)
+            self.risk_denom[anchor_visible_mask] += 1
+
         # update anchor visiting statis
         self.anchor_demon[anchor_visible_mask] += 1
 
@@ -734,6 +753,31 @@ class GaussianModel:
             candidate_mask = (grads >= cur_threshold) & (grads < ds_threshold)
             candidate_ds_mask = (grads >= ds_threshold)
             candidate_extra_mask = (anchor_grads >= extra_threshold)
+
+            # risk-guided: demote fine-level growth where geometric evidence is weak.
+            # reliability = mean accumulated opacity per anchor (uncalibrated proxy).
+            # weak-evidence high-gradient offsets stay at the current level instead of
+            # being promoted to a finer level -- risk decides the scale, gradient decides where.
+            if self.risk_guided and self.risk_accum.numel() > 0:
+                n0 = grads.shape[0] // self.n_offsets
+                rel = self.risk_accum[:n0] / (self.risk_denom[:n0] + 1e-6)  # [n0, 1]
+                rel = rel.clone()
+                no_stat = self.risk_denom[:n0] < 40
+                rel[no_stat] = 1.0
+                rel_per_offset = rel.squeeze(1).repeat_interleave(self.n_offsets)  # [N*k]
+                demote = candidate_ds_mask & (rel_per_offset < self.risk_scale)
+                n_demote = int(demote.sum().item())
+                if n_demote > 0:
+                    candidate_ds_mask = candidate_ds_mask & (~demote)
+                    candidate_mask = candidate_mask | demote
+                    self.risk_log["n_demoted"] += n_demote
+                self.risk_log["n_grown"] += int(candidate_mask.sum().item()) + int(candidate_ds_mask.sum().item())
+                prev_bucket = self.risk_log["n_grown"] // 2000
+                if prev_bucket > self.risk_log.get("_last_bucket", 0):
+                    self.risk_log["_last_bucket"] = prev_bucket
+                    print(f"[RISK] iter={iteration} grown={self.risk_log['n_grown']} "
+                          f"demoted={self.risk_log['n_demoted']} "
+                          f"({100.0*self.risk_log['n_demoted']/max(1,self.risk_log['n_grown']):.1f}%)")
 
             length_inc = self.get_anchor.shape[0] - init_length
             if length_inc > 0 :
@@ -837,6 +881,14 @@ class GaussianModel:
                 del self.opacity_accum
                 self.opacity_accum = temp_opacity_accum
 
+                if self.risk_guided:
+                    temp_risk_accum = torch.cat([self.risk_accum, torch.zeros([new_opacities.shape[0], 1], device='cuda').float()], dim=0)
+                    del self.risk_accum
+                    self.risk_accum = temp_risk_accum
+                    temp_risk_denom = torch.cat([self.risk_denom, torch.zeros([new_opacities.shape[0], 1], device='cuda').float()], dim=0)
+                    del self.risk_denom
+                    self.risk_denom = temp_risk_denom
+
                 torch.cuda.empty_cache()
                 
                 optimizable_tensors = self.cat_tensors_to_optimizer(d)
@@ -899,6 +951,13 @@ class GaussianModel:
         temp_anchor_demon = self.anchor_demon[~prune_mask]
         del self.anchor_demon
         self.anchor_demon = temp_anchor_demon
+
+        if self.risk_guided:
+            if anchors_mask.sum()>0:
+                self.risk_accum[anchors_mask] = torch.zeros([anchors_mask.sum(), 1], device='cuda').float()
+                self.risk_denom[anchors_mask] = torch.zeros([anchors_mask.sum(), 1], device='cuda').float()
+            self.risk_accum = self.risk_accum[~prune_mask]
+            self.risk_denom = self.risk_denom[~prune_mask]
 
         if prune_mask.shape[0]>0:
             self.prune_anchor(prune_mask)

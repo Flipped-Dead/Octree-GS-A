@@ -13,11 +13,17 @@ import os
 import numpy as np
 
 import subprocess
-cmd = 'nvidia-smi -q -d Memory |grep -A4 GPU|grep Used'
-result = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE).stdout.decode().split('\n')
-os.environ['CUDA_VISIBLE_DEVICES']=str(np.argmin([int(x.split()[2]) for x in result[:-1]]))
+try:
+    out = subprocess.run(
+        ['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ).stdout.decode().strip().split('\n')
+    used = [int(x.strip()) for x in out if x.strip()]
+    os.environ['CUDA_VISIBLE_DEVICES'] = str(int(np.argmin(used))) if used else '0'
+except Exception:
+    os.environ['CUDA_VISIBLE_DEVICES'] = '0'
 
-os.system('echo $CUDA_VISIBLE_DEVICES')
+print('CUDA_VISIBLE_DEVICES=' + os.environ['CUDA_VISIBLE_DEVICES'])
 
 
 import torch
