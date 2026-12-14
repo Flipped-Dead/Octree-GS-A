@@ -1,5 +1,21 @@
 # *Octree*-GS: Towards Consistent Real-time Rendering with LOD-Structured 3D Gaussians
 
+> ### This is a research fork
+>
+> Forked from [city-super/Octree-GS](https://github.com/city-super/Octree-GS), which is the official
+> implementation. All original code, the SIBR viewer and the license belong to the original authors.
+>
+> **Contributions in this fork:**
+>
+> - **Risk-guided densification** (`--risk_guided` / `--risk_scale`): demote fine-level anchor growth
+>   where accumulated geometric evidence is weak. Implemented in `scene/gaussian_model.py` and wired
+>   through `arguments/__init__.py` and `train.py`. Disabled by default.
+> - **Windows / CUDA build fixes**: `np.int` to `np.int64` for numpy >= 1.24, plus MSVC 14.44 and
+>   CUDA 12.1 adaptations in `submodules/*/setup.py`.
+>
+> Released for **non-commercial research use only**, under the same
+> [Gaussian-Splatting License](LICENSE.md) as the original work.
+
 ### [Project Page](https://city-super.github.io/octree-gs/) | [Paper](https://arxiv.org/abs/2403.17898) | [Viewers for Windows](https://drive.google.com/file/d/12jg6Upko_pAfX3f4jgnb1Q2BhSQDPScE/view?usp=sharing) | [Viewers for Linux](https://github.com/YZsZY/OctreeGS-Ubuntu-Viewer)
 
 [Kerui Ren*](https://github.com/tongji-rkr), [Lihan Jiang*](https://jianglh-whu.github.io/), [Tao Lu](https://github.com/inspirelt), [Mulin Yu](https://scholar.google.com/citations?user=w0Od3hQAAAAJ), [Linning Xu](https://eveneveno.github.io/lnxu), [Zhangkai Ni](https://eezkni.github.io/), [Bo Dai](https://daibo.info/) ✉️ <br />
